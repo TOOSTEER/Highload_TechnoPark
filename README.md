@@ -119,8 +119,8 @@ Pinterest представляет собой визуальную поиско�
 | Pin Service | CRUD пинов; средний RPS | MySQL `pin` |
 | Board Service | CRUD досок; очень низкий RPS | MySQL `board` |
 | Media/Storage | хранение, транскодирование; огромный объём | MySQL `media`, S3 |
-| Search & Visual Search (включая сервис вывода эмбеддингов и ANN-брокер) | поиск, ML-инференс; высокий RPS + CPU | OpenSearch, ANN |
-| Feed/Recommendation (включая Graph-сервис с `PIN_GRAPH`) | лента, Pixie; самый высокий RPS | Redis, Graph-сервис |
+| Search & Visual Search | поиск, ML-инференс; высокий RPS + CPU | OpenSearch, ANN |
+| Feed/Recommendation | лента, Pixie; самый высокий RPS | Redis, Graph-сервис |
 | Interaction/Graph | лайки, сохранения; средний RPS | TiDB, Kafka |
 | Ads/Monetization | реклама; вне MVP | - |
 
@@ -187,9 +187,7 @@ flowchart TB
 
 #### 4.1.1. Уровни балансировки внутри ДЦ
 
-Внутри ДЦ трафик проходит четыре уровня балансировки. ДЦ делится на две зоны доступности (A и B) - группы стоек с независимым питанием и сетью, они служат доменами отказа.
-
-Резервирование построено по модели **перелива нагрузки (spillover)**: зона не держит запас на всю нагрузку соседней зоны. Каждая зона рассчитана на свою половину нагрузки ДЦ и один запасной узел. Когда загрузка достигает порога **80 %**, избыток распределяется в другую зону или в соседние регионы.
+Внутри ДЦ трафик проходит четыре уровня балансировки. ДЦ делится на две зоны доступности (A и B). Резервирование построено по модели перелива нагрузки (spillover): при загрузке 80 % избыток уходит в соседнюю зону или регион.
 
 ```mermaid
 flowchart TB
@@ -237,10 +235,10 @@ flowchart TB
 
 **Выбранные решения:**
 - **Медиа** (96% пинов - изображения) почти целиком обслуживает CDN;
-- **Envoy-sidecar** - HTTP/2 держит одно соединение;
-- **СУБД** - MySQL: 5 кластеров по доменам, шардирование внутри кластера [[10]](https://medium.com/pinterest-engineering/sharding-pinterest-how-we-scaled-our-mysql-fleet-3f341e96ca6f);
+- **Envoy-sidecar** - HTTP/2 держит одно соединение, нужна балансировка запросов (least request, zone-aware);
+- **СУБД** - MySQL разнесена на 5 кластеров по доменам [[10]](https://medium.com/pinterest-engineering/sharding-pinterest-how-we-scaled-our-mysql-fleet-3f341e96ca6f);
 - **L4** в AWS - управляемый NLB;
-- **Перелив** - для промахов CDN (120 из 134,85 Гбит/с). API остаётся в домашнем регионе.
+- **Перелив** - для промахов CDN. API остается в домашнем регионе.
 
 #### 4.1.2. Алгоритмы
 
@@ -262,7 +260,6 @@ flowchart TB
 | **2×(⌈N/2⌉+1) + перелив** | Узел + зона одновременно |
 
 **Применение:** L4 - N×2; L7 - 2×(⌈N/2⌉+1); Envoy - 2N; ProxySQL - N×2.
-
 **Пороги:** рабочая точка 70 %, порог перелива 80 %, возврат <70 %, предел 100 %.
 
 ### 4.2. Расчёт количества балансировщиков
@@ -278,7 +275,6 @@ flowchart TB
 | Сеть | 8,80 Гбит/с | **6,16 Гбит/с** | **7,04 Гбит/с** |
 
 Поправка на размер: 238 862 × 0,556 = **132 800 RPS** на узел.
-
 Пессимистичная проверка [[16]](https://blog.nginx.org/blog/testing-the-performance-of-nginx-and-nginx-plus-web-servers): 6 676 TLS/с - в 8,2 раза меньше.
 
 #### 4.2.2. Нагрузка
@@ -325,7 +321,7 @@ flowchart TB
 | Отказ зоны | 80% (перелив 1,81) | 80% (перелив 6,23) | 80% (перелив 21,22) |
 | Отказ зоны + узла | 80% (перелив 8,85) | 80% (перелив 13,27) | 80% (перелив 28,26) |
 
-**Итог:** 6 L4-узлов, 30 L7-узлов, всего **36 балансировщиков** (против 58 при схеме 2(N+1)).
+**Итог:** 6 L4-узлов, 30 L7-узлов, всего **36 балансировщиков**.
 
 ---
 
@@ -535,7 +531,7 @@ erDiagram
 
 ### 5.3 Потоки данных
 
-Создание пина (три кластера MySQL, общей транзакции нет - сага, п. 9.2):
+Создание пина (три кластера MySQL, общей транзакции нет - сага):
 ```text
 клиент --(файл)--> UPLOAD_STAGING
 Media Service --> [media]  MEDIA (ready) + MEDIA_FILE
@@ -644,7 +640,7 @@ email → USER_LOOKUP [global] → user_id → USER, AUTH_IDENTITY [identity] �
 | PIN_STATS | 18 500 / 55 500 | 31 000 / 93 000 |
 | SESSION | 82 050 / 245 560 | 2 200 / 6 600 |
 | FEED_CACHE | 18 500 / 55 500 | 1 850 / 5 550 |
-| USER_RECENT | 1 850 / 5 550 | 30 300 / 90 900 (сохранения 2 500 + лайки 27 800) |
+| USER_RECENT | 1 850 / 5 550 | 30 300 / 90 900 |
 | BOARD_PINS_CACHE | 5 550 / 16 650 | 2 650 / 7 950 |
 | OBJECT_CACHE | **370 000 / 1 100 000** | 2 650 / 7 950 |
 | USER_CACHE | **22 550 / 67 650** | 10 / 30 |
@@ -683,19 +679,13 @@ email → USER_LOOKUP [global] → user_id → USER, AUTH_IDENTITY [identity] �
 | EVENT_STREAM | at-least-once | user_id |
 | PIN_GRAPH | eventual | копия на 18 узлах |
 
-**Между кластерами MySQL** (`identity`, `pin`, `board`, `media`): внутри кластера - транзакции; между кластерами - сага с идемпотентными шагами, согласованность eventual, автору пина `BOARD_PIN` виден сразу (шаг выполняется в том же запросе). Внешних ключей и JOIN между кластерами нет.
+Между кластерами MySQL (`identity`, `pin`, `board`, `media`): внутри кластера - транзакции; между кластерами - сага с идемпотентными шагами, согласованность eventual. Внешних ключей и JOIN между кластерами нет.
 
 ---
 
 ## 6. Физическая схема БД
 
-Бизнес-логика разнесена по доменам (п. 3.1): у каждого домена свой кластер MySQL, сервис ходит только в свой кластер. JOIN и внешние ключи между кластерами невозможны; согласованность между кластерами обеспечивают саги (п. 5.3, 9.2). Классы хранения:
-- **5 кластеров MySQL** по доменам: `identity`, `pin`, `board`, `media`, `global` - в каждом шардирование считается отдельно;
-- TiDB - тяжёлые узкие таблицы;
-- Redis + Memcached - кеши (Redis - отдельные деплойменты по типу ключей, в каждом регионе свой);
-- Kafka - поток событий;
-- S3 - файлы;
-- OpenSearch / ANN - поиск.
+Бизнес-логика разнесена по доменам (п. 3.1): у каждого домена свой кластер MySQL, сервис ходит только в свой кластер. JOIN и внешние ключи между кластерами невозможны; согласованность между кластерами обеспечивают саги. Классы хранения: 5 кластеров MySQL, TiDB, Redis + Memcached, Kafka, S3, OpenSearch / ANN.
 
 ### 6.1 Физическая схема
 
@@ -912,7 +902,7 @@ flowchart LR
 
 #### Правило шардирования
 
-Шард - отдельная схема MySQL (`pin_0000` … `pin_4095`) на хосте; ProxySQL направляет запрос по имени схемы. Число шардов считается для каждого кластера отдельно: берётся ровно столько, сколько нужно по объёму, а не одно число на всю систему.
+Шард - отдельная схема MySQL (`pin_0000` … `pin_4095`) на хосте; ProxySQL направляет запрос по имени схемы. Число шардов считается для каждого кластера отдельно: берётся ровно столько, сколько нужно по объёму.
 
 ```text
 D_сейчас   = сумма сырых объёмов таблиц кластера * 1,3     (индексы, фрагментация InnoDB, undo; 135,6 ТБ * 1,3 ≈ 176 ТБ по всем кластерам)
@@ -1043,7 +1033,7 @@ email --> md5(email) mod 1 = 0 --> кластер global, 1 primary --> user_id 
 
 **Счётчики:** Kafka → потребитель → Redis (`HINCRBY`) → пакетный UPDATE MySQL → offset.
 
-**Ссылочная целостность между кластерами:** внешних ключей нет; её держат саги (п. 9.2) и ночная сверка: выборка `BOARD_PIN` проверяется на существование `PIN`, расхождения исправляет повтор события.
+**Ссылочная целостность между кластерами:** внешних ключей нет; её держат саги (п. 9) и ночная сверка: выборка `BOARD_PIN` проверяется на существование `PIN`, расхождения исправляет повтор события.
 
 ### 6.6 Клиентские библиотеки
 
@@ -1101,7 +1091,6 @@ email --> md5(email) mod 1 = 0 --> кластер global, 1 primary --> user_id 
 ---
 
 ## 7. Алгоритмы
-
 
 ### 7.1. Формирование ленты рекомендаций
 
@@ -1729,7 +1718,6 @@ Facebook с leases снизил пик запросов к БД с 17 тыс. д
 
 ## 8. Технологии
 
-
 | Технология | Область применения | Мотивационная часть |
 | --- | --- | --- |
 | **Клиент** | | |
@@ -1760,11 +1748,11 @@ Facebook с leases снизил пик запросов к БД с 17 тыс. д
 | Redis Cluster [[23]](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) | `SESSION` (74 ГБ), `USER_RECENT` (111 ГБ), `FEED_CACHE` (26 ГБ), `BOARD_PINS_CACHE` (60 ГБ), дельты `PIN_STATS`: в каждом регионе свой деплоймент, 1 мастер, в ROW 2 для `SESSION` и `USER_RECENT`; 17 мастеров всего (п. 6.2) | Нужны структуры данных (списки ленты), TTL и атомарные операции (`HINCRBY`). Memcached этого не умеет. У Pinterest списки в Redis [[10]](https://medium.com/pinterest-engineering/sharding-pinterest-how-we-scaled-our-mysql-fleet-3f341e96ca6f) |
 | Memcached + mcrouter [[29]](https://github.com/facebook/mcrouter) | `OBJECT_CACHE` (пины, 342 Б), `USER_CACHE` (144 Б), `BOARD_CACHE` (119 Б): 25 узлов на регион, 75 всего (п. 6.2, 7.3) | Метаданные пина читаются 370 000 раз в секунду, 1,1 млн в пике (п. 5.6); кеш на 1 % пинов даёт 95,8 % попаданий при s = 1,1 (п. 7.3.8) и оставляет на MySQL 55 000 чтений вместо 1 100 000. Redis для этого не нужен: простой cache-aside без структур, Memcached многопоточный и дешевле по памяти. У Pinterest Memcached кеширует объекты [[10]](https://medium.com/pinterest-engineering/sharding-pinterest-how-we-scaled-our-mysql-fleet-3f341e96ca6f) |
 | Amazon S3 [[32]](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html) | `MEDIA_FILE` (444 ПБ), `UPLOAD_STAGING` (TTL 24 ч), бэкапы, озеро данных (п. 6.2, 6.8) | 444 ПБ файлов в 1 400 раз больше метаданных (307 ТБ, п. 5.5); в БД не помещаются. S3 - origin для CDN; presigned URL грузит файл мимо сервисов. Долговечность 99,999999999 %; Object Lock для бэкапов. Проектное решение |
-| OpenSearch | `PIN_TEXT_INDEX`: 30 ТБ, 600 шардов по 50 ГБ, полная копия в каждом регионе, 52 узла (п. 6.2, 11.4) | Полнотекстовый поиск по 300 млрд пинов (24 700 / 74 100 запросов/с, п. 5.6). Инвертированный индекс + ранжирование. Альтернатива - PostgreSQL full-text - хуже масштабируется. Проектное решение |
+| OpenSearch | `PIN_TEXT_INDEX`: 30 ТБ, 600 первичных шардов по 50 ГБ (п. 6.2) | Полнотекстовый поиск по 300 млрд пинов (24 700 / 74 100 запросов/с, п. 5.6). Инвертированный индекс + ранжирование. Альтернатива - PostgreSQL full-text - хуже масштабируется. Проектное решение |
 | FAISS (IVF-PQ) [[30]](https://github.com/facebookresearch/faiss), [[39]](https://arxiv.org/abs/1702.08734) | `PIN_VECTOR`: 30 шардов по 240 ГБ (п. 6.2, 7.2) | 7,2 ТБ вместо 81,6 ТБ без сжатия (в 11,3 раза); при 18 500 QPS визуального поиска нужен ANN. Точный перебор невозможен (25 мин на запрос, п. 7.2.3). Проектное решение на основе опубликованного метода |
 | **Потоки данных** | | |
-| Apache Kafka [[24]](https://kafka.apache.org/documentation/) | `EVENT_STREAM`: события приложения, `cdc.mysql.*`, `cdc.tidb`; RF 3, хранение 3 суток (п. 6.2) | Одно событие читают несколько групп: счётчики, интересы, индексатор, инвалидатор кеша, Graph-сервис. Kafka - журнал с перечитыванием после сбоя; RabbitMQ удаляет сообщение после получения. Проектное решение |
-| Debezium [[25]](https://debezium.io/documentation/) и TiCDC | CDC: binlog пяти кластеров MySQL (топики `cdc.mysql.*`) и TiDB → Kafka (п. 6.1) | Захват изменений из журнала БД решает проблему «двойной записи»: счётчики, индексы, инвалидация кеша и рёбра графа узнают обо всех изменениях. Проектное решение |
+| Apache Kafka [[24]](https://kafka.apache.org/documentation/) | `EVENT_STREAM`: события приложения, `cdc.mysql`, `cdc.tidb`; RF 3, хранение 3 суток (п. 6.2) | Одно событие читают несколько групп: счётчики, интересы, индексатор, инвалидатор кеша, Graph-сервис. Kafka - журнал с перечитыванием после сбоя; RabbitMQ удаляет сообщение после получения. Проектное решение |
+| Debezium [[25]](https://debezium.io/documentation/) и TiCDC | CDC: binlog MySQL и TiDB → Kafka (п. 6.1) | Захват изменений из журнала БД решает проблему «двойной записи»: счётчики, индексы, инвалидация кеша и рёбра графа узнают обо всех изменениях. Проектное решение |
 | **Резервное копирование** | | |
 | Percona XtraBackup [[28]](https://docs.percona.com/percona-xtrabackup/) | Полный физический снимок MySQL (п. 6.8) | Горячий бэкап без остановки БД; с binlog даёт PITR и RPO 5 мин. Проектное решение |
 | TiDB BR [[26]](https://docs.pingcap.com/tidb/stable/backup-and-restore-overview) | Снимок TiDB + журнал (п. 6.8) | RPO 5 мин; 3 реплики Raft переживают отказ зоны без бэкапа. Проектное решение |
@@ -1772,8 +1760,7 @@ Facebook с leases снизил пик запросов к БД с 17 тыс. д
 | **Подходы** | | |
 | 64-битный идентификатор с номером шарда [[10]](https://medium.com/pinterest-engineering/sharding-pinterest-how-we-scaled-our-mysql-fleet-3f341e96ca6f) | `USER`, `BOARD`, `PIN`, `MEDIA` (п. 5.1, 6.3) | Глобальный автоинкремент - точка синхронизации и отказа; UUID длиннее и не содержит маршрута. Наш id выдаётся локально, иммутабелен, содержит `shard_id`. Экономия 42 ТБ только на `PIN_LIKE`. У Pinterest так [[10]](https://medium.com/pinterest-engineering/sharding-pinterest-how-we-scaled-our-mysql-fleet-3f341e96ca6f) |
 | Случайные блуждания Pixie [[36]](https://arxiv.org/abs/1711.07601) | Лента рекомендаций (п. 7.1) | Время обхода не зависит от размера графа; 26,7 мс CPU на обход (п. 7.1.8). Альтернатива - пакетный расчёт - в 4 раза больше вычислений и устаревает до суток. Проверено в продакшене Pinterest [[36]](https://arxiv.org/abs/1711.07601) |
-| Cache-aside с замком и L1 [[40]](https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala) | Чтение метаданных (п. 7.3) | Замок `add` даёт одного читателя БД на ключ (250 чтений → 1, п. 7.3.8); L1 снимает горячие ключи до 85 чтений в секунду. Альтернатива - без замка - лавина; write-through засоряет кеш. Приём Facebook [[40]](https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala), адаптирован под стандартный Memcached |
-| Saga (хореография) и outbox через чтение журнала [[43]](https://microservices.io/patterns/data/transactional-outbox.html), [[44]](https://microservices.io/patterns/data/saga.html) | Создание и сохранение пина между кластерами `media`, `pin`, `board` (п. 5.3, 9.2) | Общей транзакции между кластерами нет; шаги идемпотентны, событие даёт журнал MySQL, дополнительных таблиц и записей нет. Двухфазный коммит блокирует кластеры и плохо масштабируется. Проектное решение |
+| Cache-aside с замком и L1 [[40]](https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala) | Чтение метаданных (п. 7.3) | Замок `add` даёт одного читателя БД на ключ (250 чтений → 1, п. 7.3.8); L1 снимает горячие ключи до 141 чтения в секунду. Альтернатива - без замка - лавина; write-through засоряет кеш. Приём Facebook [[40]](https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala), адаптирован под стандартный Memcached |
 | IVF-PQ [[39]](https://arxiv.org/abs/1702.08734) | Визуальный поиск (п. 7.2) | 7,2 ТБ вместо 81,6 ТБ; 2,29 млн кодов вместо 300 млрд. Точный перебор невозможен. HNSW - в 22 раза больше памяти. Опубликованный метод [[39]](https://arxiv.org/abs/1702.08734) |
 | **Наблюдаемость** | | |
 | Prometheus-совместимые метрики + Alertmanager | Ключевые показатели (п. 4-7) | Тревоги: доля попаданий Memcached ниже 90 % (п. 7.3.9), отставание репликации MySQL больше 1 с (п. 6.7), отставание потребителей Kafka (п. 6.2), возраст снимка графа (п. 7.1.9), recall ANN ниже 0,8 (п. 7.2.8). Проектное решение |
@@ -1781,150 +1768,319 @@ Facebook с leases снизил пик запросов к БД с 17 тыс. д
 | OpenTelemetry | Трассировка между сервисами (п. 4.1.1) | Трассировка запроса через L7, Envoy, сервис, БД; без неё поиск узкого места в цепочке занимает часы. Проектное решение |
 | Сбор логов (Loki или аналог) | Логи приложений и баз (п. 6.6) | Централизованный поиск по логам; хранится 30 дней. Проектное решение |
 
+**Что намеренно не используется:**
+- **RabbitMQ** - Kafka нужна как журнал с перечитыванием после сбоя (п. 6.2); в очереди сообщение удаляется после получения, и повторный разбор событий невозможен.
+- **HBase** - Pinterest мигрирует HBase-нагрузки на TiDB [[19]](https://medium.com/pinterest-engineering/tidb-adoption-at-pinterest-1130ab787a10); новая система сразу строится на TiDB.
+- **MongoDB** - нет транзакций через шарды и уникальных ключей между шардами; для ядра нужен ACID (п. 5.7).
+- **Своя сборка Kubernetes** - Pinterest уже на Amazon EKS [[21]](https://www.verdict.co.uk/?p=401753); managed control plane дешевле по эксплуатации.
+- **similarweb.com** как первоисточник - запрещён методичкой; в РПЗ используются отчёты SEC и публикации Pinterest.
+- **Единый глобальный автоинкремент** - точка синхронизации и отказа (п. 5.1).
+
+**Принцип:** для каждого профиля нагрузки - специализированное хранилище. OLTP - в MySQL, тяжёлые узкие строки - в TiDB, кеши - в Memcached и Redis, файлы - в S3, поиск - в OpenSearch и ANN, события - в Kafka. Ни одна технология не пытается закрыть всё сразу; данные перетекают между системами через CDC и потоки событий.
 
 ---
-
 
 ## 9. Обеспечение надёжности
 
-### 9.1 Резервирование компонентов
+В проекте используется комбинация резервирования N+1 (внутри зоны), N×2 (между зонами) и 2×(⌈N/2⌉+1) для критических компонентов (балансировщики, Graph-сервис). Все компоненты распределены по трём зонам доступности (AZ).
 
+### 9.1. Таблица резервирования
 
-| Компонент | Вид резервирования | Схема | При отказе |
-| --- | --- | --- | --- |
-| Регион (ДЦ) | Резервирование ёмкости | 3 региона, перелив по порогу 80 %, возврат 70 % | Global Accelerator меняет веса, соседние регионы принимают промахи CDN. Данные региона восстанавливаются из бэкапов с кросс-региональной копией S3 (RPO 5 мин, RTO часы) |
-| Route 53 + Global Accelerator | Резервирование физических компонентов | managed, health-check, anycast | Недоступный регион исключается из ответа DNS |
-| CDN | N+1 | 4 провайдера | Трафик провайдера делят остальные |
-| L4 (NLB) | N*2 | 2 узла на регион, ECMP, оба активны | Остаётся узел второй зоны |
-| L7 (NGINX Ingress) | 2×(⌈N/2⌉+1) | 6 / 8 / 16 узлов  | Узел исключается health-check, зона - переливом |
-| Сервисы (поды) | 2×(⌈N/2⌉+1) на уровне узлов, Envoy outlier detection | 40 kube-узлов, 2 зоны, anti-affinity  | Kubernetes перезапускает под, Envoy выводит нездоровый под из балансировки |
-| EKS control plane | Managed | 3 зоны | Работает без участия команды |
-| ProxySQL | N*2 | пара на кластер БД в регионе | Второй узел принимает все соединения |
-| MySQL (5 кластеров) | Резервирование БД | primary + sync + async, разные зоны; Orchestrator [[27]](https://github.com/openark/orchestrator) | Реплика с минимальным отставанием становится primary за 1 мин, RPO 0; отказ кластера затрагивает только свой домен |
-| ZooKeeper | N+1 по кворуму | 3 узла на регион | Кворум 2 из 3, карты шардов читаются |
-| TiDB | Резервирование БД | 3 реплики Raft в 3 зонах, PD * 3 | Raft выбирает нового лидера, потеря зоны не нужна бэкапу |
-| Redis | Резервирование БД | 1 мастер + 1 реплика в другой зоне | Реплика заменяет мастера. Потеря `SESSION` - повторный вход, `USER_RECENT` - лента по интересам |
-| Memcached | Без реплик | 25 узлов на регион, mcrouter failover | Потеря узла: промахи 5 % → 8,8 %, замок и L1 защищают БД |
-| Kafka | Резервирование БД | RF 3, min.insync.replicas 2, 3 зоны, sink в S3 | Лидер партиции переизбирается, потерь нет |
-| Kafka Connect (Debezium, TiCDC) | Резервирование ресурсов | 3 воркера на регион, offset в Kafka | Задача переезжает на другой воркер, дубли гасит идемпотентный потребитель |
-| OpenSearch | Резервирование ресурсов | полная копия индекса в каждом регионе | Запросы региона уходят в соседний, шарды восстанавливаются копированием |
-| ANN | Резервирование БД | 2 копии каждого шарда в регионе | Ответ из 29 шардов (-3 % кандидатов), копия подхватывает запросы |
-| Graph-сервис | 2×(⌈N/2⌉+1) | 18 узлов, снимок в S3 | Узел исключается, при потере всех - лента по `USER_INTEREST` |
-| Сервис эмбеддингов (GPU) | N+1 | 2 / 3 / 5 серверов | Задачи ждут в Kafka, индексация новых пинов задерживается |
-| Воркеры перекодирования | Резервирование ресурсов | Workers Pool из Kafka | Задача без подтверждения возвращается в очередь |
-| S3 | Резервирование физических компонентов | 3 зоны, версионирование, CRR | Переключение на копию в другом регионе |
-| Мониторинг | Резервирование физических компонентов | 3 узла на регион (Prometheus HA, Alertmanager) | Живые узлы продолжают сбор и тревоги |
+| Компонент | Резервирование | RTO | RPO | SLO / Поведение при отказе |
+| --- | --- | --- | --- | --- |
+| **Route 53** | 3 региона, health-check | 1 мин | 0 | 99.99% доступность, failover по DNS |
+| **CDN** | мульти-CDN, anycast | 5 мин | 0 | 99.99% (SLA провайдеров), переключение на резервный CDN |
+| **L4 (NLB)** | N×2 (2 узла на регион) | 30 сек | 0 | 99.99%, active-active |
+| **L7 (NGINX)** | 2×(⌈N/2⌉+1) | 1 мин | 0 | 99.95%, перераспределение трафика, spillover при >80% |
+| **Envoy-sidecar** | zone-aware + outlier detection | 10 сек | 0 | 99.95%, исключение деградировавших подов |
+| **MySQL `pin`** | primary + sync + async | 1 мин | 0 (sync) | 99.95%, Orchestrator повышает sync-реплику |
+| **MySQL `identity`** | primary + sync + async | 1 мин | 0 (sync) | 99.95%, критичный для входа |
+| **MySQL `board/media/global`** | primary + sync + async | 1 мин | 0 (sync) | 99.95%, независимы друг от друга |
+| **TiDB** | 3 реплики Raft на регион | 0 (кворум 2/3) | 0 | 99.99%, автоматический failover |
+| **Redis SESSION** | 1 мастер + 1 реплика (в ROW 2+2) | 1 мин | Потеря сессий | 99.9%, пользователь перелогинивается |
+| **Redis USER_RECENT** | 1+1 (ROW 2+2) | 1 мин | Допустима | 99.9%, холодный старт ленты |
+| **Memcached** | 25 узлов, consistent hashing | 1 мин | Допустима | 99.9%, прогрев кеша, mcrouter переключает |
+| **Kafka** | RF 3, min.insync=2 | 1 мин | 0 | 99.99%, перевыбор лидера партиции |
+| **S3** | 3 зоны + CRR | 0 | 0 | 99.999999999%, автоматическое переключение |
+| **OpenSearch** | 1 реплика, полный индекс | 5 мин | 0 | 99.9%, перелив в соседний регион |
+| **ANN** | 2 копии в регионе | 10 сек | 0 | 99.9%, ответ из 29 шардов |
+| **Graph-сервис** | 18 копий, снимок в S3 | 5 мин | 0 | 99.9%, перезапуск (снимок 317 с) |
 
-### 9.2 Асинхронные паттерны взаимодействия сервисов
+### 9.2. Асинхронные паттерны
 
-| Паттерн | Участники (сервисы) | Обоснование |
-| --- | --- | --- |
-| Transactional outbox (чтение журнала) [[43]](https://microservices.io/patterns/data/transactional-outbox.html) | Pin Service, Board Service, Media Service → Debezium → Kafka | Вставка `PIN` в `mysql-pin` сама является событием (`cdc.mysql.pin`): отдельной таблицы нет, дополнительных записей нет. Событие не теряется, если сервис упал после коммита |
-| Saga, хореография [[44]](https://microservices.io/patterns/data/saga.html) | Media Service → Pin Service → Board Service | Создание и сохранение пина затрагивает три кластера MySQL без общей транзакции: `MEDIA` → `PIN` + `PIN_STATS` → `BOARD_PIN`. Компенсация: если доска удалена, `PIN.status` = удалён |
-| Idempotent Consumer | Применение `BOARD_PIN`, счётчики, `USER_INTEREST`, `USER_RECENT`, инвалидация кеша | Kafka доставляет at-least-once. `BOARD_PIN` пишется с детерминированным ключом (`sequence` = `created_at` пина), повтор не создаёт дубль |
-| CQRS | Interaction Service (запись) и чтение счётчиков из Redis/`PIN_STATS` | Запись лайка - событие в Kafka и `PIN_LIKE`; счётчики считает потребитель пакетами, чтение их не блокирует |
-| Workers Pool | Media Service, воркеры перекодирования, сервис эмбеддингов | Перекодирование видео (≈ 60 с CPU на файл) не должно занимать CPU сервисов; очередь Kafka сглаживает пик |
-| Dead Letter Queue | Потребители счётчиков, индексатора, `BOARD_PIN`, инвалидации | Сообщение, не обработанное с 5 попыток, уходит в `*.dlq`, очередь не блокируется |
+Для обеспечения надёжности и согласованности между микросервисами и кластерами БД используются пять ключевых паттернов:
 
-### 9.3 Защита синхронных вызовов
+1. **Transactional Outbox (через Debezium):** событие должно появляться атомарно с изменением данных. Отдельной таблицы `outbox` нет. Мы читаем binlog MySQL через Debezium, поэтому вставка `PIN` сама по себе является событием. Это решает проблему «двойной записи» без дополнительных таблиц.
+2. **Saga (хореография):** создание пина — это две транзакции в разных кластерах (`pin` и `board`). Если вторая не прошла, потребитель `cdc.mysql.pin` применит её повторно (ключ `board_id + sequence` детерминированный, повтор безопасен). Компенсация — пометка пина удалённым, если доска была удалена.
+3. **Idempotent Consumer:** Kafka доставляет сообщения at-least-once. Все потребители (счётчики, индексаторы, воркеры записи) используют детерминированные ключи (например, `game_id` или `pin_id`), чтобы повторная обработка не создавала дубликатов.
+4. **CQRS для счётчиков:** `PIN_STATS` пишется пакетом раз в 10 секунд (write side), а показываемое значение — это сумма базы и дельты из Redis (read side). Это снижает нагрузку на запись.
+5. **Dead Letter Queue (DLQ) + Workers Pool:** «ядовитые» сообщения, которые не удалось обработать, отправляются в DLQ для ручного разбора. Фоновые задачи (индексация, пересборка графа) используют пул воркеров с очередью.
 
-| Механизм | Где | Параметры |
-| --- | --- | --- |
-| Таймауты и повторы с лимитом | Envoy между сервисами | 3 повтора не более 20 % запросов, чтобы повторы не создавали лавину |
-| Circuit breaker на кластер БД | Envoy, ProxySQL | Недоступность `mysql-board` не блокирует показ пинов: метаданные идут из кеша (п. 7.3) |
-| Деградация | Feed, Search | Нет Graph-сервиса - лента по интересам; нет ANN - только текстовый поиск |
+### 9.3. Синхронные вызовы и деградация
+
+1. **Таймауты и ограниченные повторы:** если `mysql-board` отвечает дольше таймаута, запрос быстро завершается ошибкой, а не висит.
+2. **Circuit Breaker на каждый кластер БД:** если кластер стабильно отвечает ошибками, breaker размыкается, и запросы к нему не идут. Через время он переходит в half-open и проверяет восстановление. Это предотвращает каскадные отказы.
+3. **Graceful Degradation (деградация по доменам):**
+   - Нет Graph-сервиса — лента строится по интересам (холодный старт).
+   - Нет ANN — только текстовый поиск.
+   - Нет `mysql-board` — метаданные пинов идут из кеша, новые `BOARD_PIN` применятся после восстановления.
+   - Нет `ClickHouse` — HOT-история доступна, архивные запросы временно недоступны.
 
 ---
 
+## 10. Схема проекта
+
+Проект включает три функциональные зоны: **Региональный API (US&Canada, Европа, ROW)**, **Глобальные данные (Virginia)** и **Инфраструктура (Kubernetes, S3)**.
+
+### 10.1. Схема взаимодействия сервисов
+
+```mermaid
+flowchart TB
+    subgraph Client ["Клиенты"]
+        U["Пользователь"]
+    end
+
+    subgraph GlobalEdge ["Глобальная балансировка"]
+        R53["Route 53 (GeoDNS)"]
+        CDN["CDN (Anycast)"]
+        GA["Global Accelerator"]
+    end
+
+    subgraph Region ["Региональный ДЦ (NA / EU / ROW)"]
+        L4["L4: NLB / ECMP"]
+        
+        subgraph L7 ["L7: NGINX Ingress"]
+            N1["NGINX 1"]
+            N2["NGINX 2"]
+        end
+        
+        subgraph Svc ["Сервисы (Envoy-sidecar)"]
+            Auth["Auth"]
+            Pin["Pin Service"]
+            Board["Board Service"]
+            Feed["Feed Service"]
+            Search["Search Service"]
+        end
+        
+        subgraph Cache ["In-Memory Кеши"]
+            Redis["Redis Cluster<br/>(SESSION, FEED, USER_RECENT)"]
+            Memcached["Memcached<br/>(OBJECT, USER, BOARD)"]
+        end
+        
+        subgraph GraphSvc ["Graph-сервис"]
+            Graph["Graph (C++, CSR в RAM)"]
+        end
+    end
+
+    subgraph DataCenters ["Хранилища (Глобальные)"]
+        MySQL_Pin["MySQL: pin (4 096 шардов)"]
+        MySQL_Ident["MySQL: identity (4 шарда)"]
+        MySQL_Board["MySQL: board (256 шардов)"]
+        MySQL_Media["MySQL: media (1 024 шарда)"]
+        MySQL_Global["MySQL: global (1 шард)"]
+        TiDB["TiDB<br/>(PIN_LIKE, INTEREST)"]
+        OpenSearch["OpenSearch<br/>(Text Index)"]
+        ANN["ANN-сервис<br/>(IVF-PQ)"]
+    end
+
+    subgraph Async ["Асинхронные потоки"]
+        Kafka["Kafka (RF 3)"]
+        Debezium["Debezium / TiCDC"]
+        Workers["Workers (Rating, Persistence, Archive)"]
+        S3["S3 (Файлы, Бэкапы)"]
+    end
+
+    %% Connections
+    U --> R53
+    U --> CDN
+    R53 --> GA
+    GA --> L4
+    CDN -->|cache miss| L4
+    
+    L4 --> N1
+    L4 --> N2
+    
+    N1 --> Svc
+    N2 --> Svc
+    
+    Svc --> Cache
+    Svc --> MySQL_Pin
+    Svc --> MySQL_Ident
+    Svc --> MySQL_Board
+    Svc --> MySQL_Media
+    Svc --> MySQL_Global
+    Svc --> TiDB
+    Svc --> OpenSearch
+    Svc --> ANN
+    Feed --> Graph
+    
+    %% Async
+    MySQL_Pin --> Debezium
+    MySQL_Board --> Debezium
+    MySQL_Ident --> Debezium
+    TiDB --> Debezium
+    Debezium --> Kafka
+    Kafka --> Workers
+    Workers --> MySQL_Pin
+    Workers --> S3
+    Svc -->|presigned| S3
+```
+
+### 10.2. Основные потоки данных
+
+1. **Создание пина (сага):**
+   - Клиент загружает файл напрямую в S3 по presigned URL.
+   - Media Service (кластер `media`) создаёт запись MEDIA.
+   - Pin Service (кластер `pin`) создаёт PIN и PIN_STATS (Транзакция 1).
+   - Pin Service (кластер `board`) создаёт BOARD_PIN (Транзакция 2).
+   - Если Транзакция 2 не прошла, её применяет потребитель `cdc.mysql.pin` из Kafka (идемпотентно).
+2. **Лента рекомендаций:**
+   - Feed Service обращается к Graph-сервису (Pixie).
+   - Graph-сервис обходит граф в RAM и возвращает `pin_id`.
+   - Feed Service достаёт метаданные из `OBJECT_CACHE` и `USER_CACHE`.
+3. **Поиск:**
+   - Текстовый: Search Service → OpenSearch - `pin_id` - `OBJECT_CACHE`.
+   - Визуальный: Search Service → ANN-сервис (IVF-PQ) - `pin_id` → `OBJECT_CACHE`.
+4. **Лайк:**
+   - Interaction Service пишет `PIN_LIKE` в TiDB.
+   - Debezium/TiCDC отправляет событие в Kafka.
+   - Потребитель обновляет `PIN_STATS` в MySQL (пакетно) и дельты в Redis.
+5. **Инвалидация кеша:**
+   - Изменения в MySQL (pin, board, identity) → Debezium - Kafka.
+   - Потребитель «инвалидация» удаляет ключи из `OBJECT_CACHE`, `USER_CACHE`, `BOARD_CACHE`.
+
+### 10.3. Балансировка
+
+- **Внешняя:**
+  - Route 53 (GeoDNS) направляет пользователя в ближайший регион.
+  - Global Accelerator управляет весами регионов.
+  - CDN гасит статику.
+  - L4 (NLB) распределяет TCP между L7 (NGINX).
+- **Внутренняя:**
+  - Envoy-sidecar (least request, zone-aware) балансирует между подами.
+  - ProxySQL (read/write split, пул 32) маршрутизирует запросы к нужному шарду MySQL.
+  - Lettuce (Redis Cluster) и mcrouter (Memcached) распределяют ключи.
+  - Брокер ANN рассылает запросы на все 30 шардов.
+
+---
+
+## 11. Список серверов
+
+### 11.1. Базовый расчёт ресурсов
+
+Расчёт основан на удельных нормах (с запасом до рабочей точки 70%):
+- Легкое Java API: 500 RPS/ядро.
+- Средняя бизнес-логика (Pin, Board, Search): 50 RPS/ядро.
+- Проверка пароля (Auth): 50 мс CPU.
+- Потребитель Kafka: 20 000 событий/с на ядро.
+- Сервис эмбеддингов (GPU): 500 изображений/с на GPU.
+- Пиковая нагрузка на поды: 245 562 RPS (API) / 0.7 = 350 803 RPS. При CPU/r = 4, нужно 87 700 ядер или **492 пода**. Для надежности (N+1) развертываем **~600 подов**.
+
+### 11.2. Модель развёртывания
+
+- **Stateless-сервисы:** Kubernetes (EKS) на узлах bare-metal (класс i3en/m6i). Это исключает overhead виртуализации и CPU throttling. CPU `requests = limits`.
+- **Stateful-сервисы:** MySQL, TiDB, Redis, Memcached, Kafka, ClickHouse — развернуты на выделенных серверах (EC2) без оркестрации (диски не переезжают).
+- **ZooKeeper, Orchestrator, Prometheus:** на виртуальных машинах.
+- **Хостинг:** Гибрид (AWS + 4 CDN).
+
+### 11.3. Конфигурации серверов
+
+| Название | Назначение | Конфигурация | Количество | Примечание |
+| --- | --- | --- | --- | --- |
+| `kubenode` | Узлы K8s (stateless) | 64 vCPU, 256 GB RAM, 2xNVMe | 40 | i3en/m6i bare-metal |
+| `mysql-pin` | Кластер `pin` | 32 vCPU, 128 GB RAM, 4.5 TB NVMe | 159 | 53 primary × 3 копии |
+| `mysql-id` | Кластер `identity` | 16 vCPU, 64 GB RAM, 2 TB NVMe | 9 | 3 primary × 3 копии |
+| `mysql-board` | Кластер `board` | 16 vCPU, 64 GB RAM, 2 TB NVMe | 15 | 5 primary × 3 копии |
+| `mysql-media` | Кластер `media` | 16 vCPU, 64 GB RAM, 2 TB NVMe | 54 | 18 primary × 3 копии |
+| `mysql-global` | Кластер `global` | 8 vCPU, 32 GB RAM, 1 TB NVMe | 4 | 1 primary × 3 реплики |
+| `tidb` | TiKV + PD | 32 vCPU, 128 GB RAM, 4 TB NVMe | 89 | 80 TiKV + 9 PD |
+| `redis` | Кеши | 8 vCPU, 64 GB RAM | 34 | 17 мастеров + 17 реплик |
+| `memcached` | Кеши | 8 vCPU, 64 GB RAM | 75 | 25 узлов × 3 региона |
+| `kafka` | Брокеры | 16 vCPU, 64 GB RAM, 2 TB NVMe | 27 | 9 на регион |
+| `opensearch` | Поиск | 16 vCPU, 64 GB RAM, 1 TB NVMe | 52 | 600 шардов |
+| `ann` | Визуальный поиск | 16 vCPU, 384 GB RAM, 2 TB NVMe | 180 | 30 шардов × 2 копии × 3 рег. |
+| `graph` | Graph-сервис | 32 vCPU, 1 TB RAM | 18 | 4/6/8 по регионам |
+| `gpu` | Эмбеддинги | 8 vCPU, 64 GB RAM, 1xT4 | 10 | 620 запросов/с |
+| `lb-nginx` | L7 балансировщики | 16 vCPU, 32 GB RAM | 30 | 10 на регион |
+
+### 11.4. Список серверов (Итог)
+
+| Группа | Количество |
+| --- | ---: |
+| Kubernetes Nodes (`kubenode`) | 40 |
+| MySQL (все кластеры) | 241 (80 primary + 161 реплика) |
+| TiDB | 89 |
+| Redis | 34 |
+| Memcached | 75 |
+| Kafka | 27 |
+| OpenSearch | 52 |
+| ANN | 180 |
+| Graph | 18 |
+| NGINX (L7) | 30 |
+| GPU (Эмбеддинги) | 10 |
+| Вспомогательные (CI, Monitoring, ZK, S3-GW) | 21 |
+| **Итого** | **817** |
+
+### 11.5. Аллокация контейнеров (Kubernetes)
+
+На 40 узлах K8s запущено **775 подов** + 592 sidecar Envoy. Ключевые сервисы:
+
+| Сервис | CPU/r | CPU/l | RAM/r | RAM/l | Количество (всего) |
+| --- | --- | --- | --- | --- | --- |
+| Pin Service | 4 | 4 | 8 GB | 8 GB | 120 |
+| Board Service | 2 | 2 | 4 GB | 4 GB | 60 |
+| Feed Service | 4 | 4 | 8 GB | 8 GB | 150 |
+| Search Service | 4 | 4 | 8 GB | 8 GB | 100 |
+| Identity/Auth | 2 | 2 | 4 GB | 4 GB | 60 |
+| Workers (Rating, Archive) | 2 | 2 | 4 GB | 4 GB | 60 |
+| Envoy (sidecar) | 0.5 | 1 | 256 MB | 512 MB | 592 |
+
+---
 
 ## Список источников
 
 [[1]](https://www.sec.gov/Archives/edgar/data/1506293/000150629326000019/q4-25xpressrelease.htm) Pinterest Q4 2025 Results
-
 [[2]](https://www.fool.com/earnings/call-transcripts/2026/02/12/pinterest-pins-q4-2025-earnings-call-transcript/) Pinterest Q4 2025 Earnings Call
-
 [[3]](https://www.sec.gov/Archives/edgar/data/1506293/000150629326000060/finalars030826.htm) Pinterest Form 10-K 2025
-
 [[4]](https://www.sec.gov/Archives/edgar/data/0001506293/000150629326000102/q2-26xpressrelease.htm) Pinterest Q2 2026 Results
-
 [[5]](https://www.sec.gov/Archives/edgar/data/0001506293/000150629326000066/q1-26xpressrelease.htm) Pinterest Q1 2026 Results
-
 [[6]](https://sproutsocial.com/insights/pinterest-statistics/) Sprout Social 2026
-
-[[7]](https://medium.com/pinterest-engineering) Pinterest Engineering Blog - «300 billion ideas»
-
+[[7]](https://medium.com/pinterest-engineering) Pinterest Engineering Blog — «300 billion ideas»
 [[8]](https://www.sec.gov/Archives/edgar/data/1506293/000150629325000195/q2-25xpressrelease.htm) Pinterest Q2 2025 press release
-
 [[9]](https://www.blog.udonis.co/mobile-marketing/mobile-apps/pinterest) Udonis Blog
-
 [[10]](https://medium.com/pinterest-engineering/sharding-pinterest-how-we-scaled-our-mysql-fleet-3f341e96ca6f) *Sharding Pinterest*, 2015
-
 [[11]](https://aws.amazon.com/solutions/case-studies/pinterest-proserve) AWS case study Pinterest
-
-[[12]](https://w.media/pinterest-and-aws-sign-us-4-billion-dollar-cloud-service-deal-for-ai-expansion/) W.Media - $4B deal
-
+[[12]](https://w.media/pinterest-and-aws-sign-us-4-billion-dollar-cloud-service-deal-for-ai-expansion/) W.Media — $4B deal
 [[13]](https://www.sec.gov/Archives/edgar/data/1506293/000150629320000013/pins-20191231.htm) Pinterest 2019 10-K
-
 [[14]](https://www.netify.ai/resources/applications/pinterest) Netify.ai
-
 [[15]](https://blog.nginx.org/blog/testing-performance-nginx-ingress-controller-kubernetes) NGINX Ingress 2019
-
 [[16]](https://blog.nginx.org/blog/testing-the-performance-of-nginx-and-nginx-plus-web-servers) NGINX 2017
-
 [[17]](https://research.google/pubs/pub44824/) Maglev NSDI 2016
-
 [[18]](https://nginx.org/en/docs/http/ngx_http_upstream_module.html) NGINX upstream
-
 [[19]](https://medium.com/pinterest-engineering/tidb-adoption-at-pinterest-1130ab787a10) Pinterest TiDB 2024
-
 [[20]](https://medium.com/pinterest-engineering/online-data-migration-from-hbase-to-tidb-with-zero-downtime-43f0fb474b84) Pinterest HBase → TiDB
-
-[[21]](https://www.verdict.co.uk/?p=401753) Verdict - Pinterest & AWS
-
+[[21]](https://www.verdict.co.uk/?p=401753) Verdict — Pinterest & AWS
 [[22]](https://proxysql.com/documentation/) ProxySQL docs
-
 [[23]](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) Redis Cluster spec
-
 [[24]](https://kafka.apache.org/documentation/) Apache Kafka docs
-
 [[25]](https://debezium.io/documentation/) Debezium docs
-
 [[26]](https://docs.pingcap.com/tidb/stable/backup-and-restore-overview) TiDB BR
-
 [[27]](https://github.com/openark/orchestrator) Orchestrator
-
 [[28]](https://docs.percona.com/percona-xtrabackup/) Percona XtraBackup
-
 [[29]](https://github.com/facebook/mcrouter) mcrouter
-
 [[30]](https://github.com/facebookresearch/faiss) FAISS
-
 [[31]](https://dev.mysql.com/doc/refman/8.0/en/replication-semisync.html) MySQL semisync
-
 [[32]](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html) Amazon S3 Guide
-
 [[33]](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/load_balancing/priority) Envoy priority
-
 [[34]](https://docs.aws.amazon.com/global-accelerator/latest/dg/about-endpoint-groups-traffic-dial.html) Global Accelerator traffic dials
-
 [[35]](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy-weighted.html) Route 53 weighted
-
 [[36]](https://arxiv.org/abs/1711.07601) Eksombatchai et al. *Pixie*, WWW 2018
-
 [[37]](https://arxiv.org/abs/1806.01973) Ying et al. *PinSage*, KDD 2018
-
 [[38]](https://arxiv.org/abs/1505.07647) Jing et al. *Visual Search at Pinterest*, KDD 2015
-
 [[39]](https://arxiv.org/abs/1702.08734) Johnson, Douze, Jégou. *FAISS*, 2017
-
 [[40]](https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala) Nishtala et al. *Scaling Memcache*, NSDI 2013
-
-[[41]](https://www.techempower.com/benchmarks/#section=data-r22&test=fortune) TechEmpower Framework Benchmarks, Round 22
-
-[[42]](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) Kubernetes: Resource Management for Pods and Containers
-
-[[43]](https://microservices.io/patterns/data/transactional-outbox.html) Transactional outbox pattern
-
-[[44]](https://microservices.io/patterns/data/saga.html) Saga pattern
-
-[[45]](https://aws.amazon.com/ec2/instance-types/) Amazon EC2 instance types
+[[41]](https://aws.amazon.com/ec2/instance-types/) AWS EC2 Instance Types (i3en, m6i, r6i)
+[[42]](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) Kubernetes — Resource Management
+[[43]](https://github.com/kubernetes/autoscaler/tree/master/cluster-autoscaler) Kubernetes Cluster Autoscaler
+[[44]](https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/circuit_breaking) Envoy Circuit Breaking
+[[45]](https://prometheus.io/docs/introduction/overview/) Prometheus Overview
